@@ -211,6 +211,7 @@ export function migrateCache(db) {
       leaf_count INTEGER,
       duration INTEGER,
       year INTEGER,
+      musicbrainz_id TEXT,
       type TEXT,
       updated_cache_at INTEGER NOT NULL,
       PRIMARY KEY (cache_key, rating_key)
@@ -258,7 +259,13 @@ export function migrateCache(db) {
       part_file TEXT,
       audio_sampling_rate INTEGER,
       audio_bit_depth INTEGER,
+      audio_channels INTEGER,
+      audio_gain REAL,
+      audio_peak REAL,
+      audio_album_gain REAL,
+      audio_album_peak REAL,
       audio_stream_language TEXT,
+      musicbrainz_id TEXT,
       composer TEXT,
       country TEXT,
       style TEXT,
@@ -342,6 +349,27 @@ export function migrateCache(db) {
     CREATE INDEX IF NOT EXISTS idx_cache_track_album_artists_artist
       ON plex_library_cache_track_album_artists(cache_key, artist_id, artist_name);
   `);
+
+  const albumColumns = db.prepare(`PRAGMA table_info(plex_library_cache_albums)`).all();
+  if (!albumColumns.some((column) => column.name === 'musicbrainz_id')) {
+    db.exec('ALTER TABLE plex_library_cache_albums ADD COLUMN musicbrainz_id TEXT');
+  }
+
+  const trackColumns = db.prepare(`PRAGMA table_info(plex_library_cache_tracks)`).all();
+  const trackColumnNames = new Set(trackColumns.map((column) => column.name));
+  const extraTrackColumns = [
+    ['audio_channels', 'INTEGER'],
+    ['audio_gain', 'REAL'],
+    ['audio_peak', 'REAL'],
+    ['audio_album_gain', 'REAL'],
+    ['audio_album_peak', 'REAL'],
+    ['musicbrainz_id', 'TEXT'],
+  ];
+  for (const [name, type] of extraTrackColumns) {
+    if (!trackColumnNames.has(name)) {
+      db.exec(`ALTER TABLE plex_library_cache_tracks ADD COLUMN ${name} ${type}`);
+    }
+  }
 }
 
 export function createRepositories(db) {
