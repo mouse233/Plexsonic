@@ -445,3 +445,82 @@ test('formPost works with form-urlencoded POST bodies across core REST endpoints
     assert.equal(resp.json()['subsonic-response'].status, 'ok', `${endpoint} should return status ok`);
   }
 });
+
+test('getArtistInfo and getArtistInfo2 return similarArtist in JSON and XML', async (t) => {
+  let sonicAvailable = true;
+  const { app, params } = await createFixture(t, (request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (url.pathname === '/library/metadata/100') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          Metadata: [makeArtist('100', { summary: 'Test Bio', Guid: [{ id: `mbid://${TRACK_MBID}` }] })],
+        },
+      }));
+      return;
+    }
+    if (url.pathname === '/library/metadata/100/nearest') {
+      if (sonicAvailable) {
+        response.end(JSON.stringify({
+          MediaContainer: {
+            Metadata: [
+              makeArtist('100'), // self excluded
+              makeAlbum('999'), // non-artist skipped
+              makeArtist('201', { title: 'Sonic Peer', childCount: 3 }),
+            ],
+          },
+        }));
+        return;
+      }
+      response.writeHead(404).end('no sonic');
+      return;
+    }
+    if (url.pathname === '/library/metadata/100/related') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          Hub: [
+            { title: 'Singles & EPs', Metadata: [makeAlbum('10')] },
+            {
+              title: 'Similar Artists',
+              Metadata: [
+                makeArtist('201', { title: 'Sonic Peer', childCount: 3 }), // deduped with nearest
+                makeArtist('202', { title: 'Related Peer', childCount: 5 }),
+              ],
+            },
+          ],
+        },
+      }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+
+  // Sonic + Related merged, self excluded, non-artists skipped, deduplicated.
+  const info2Json = await app.inject({
+    method: 'POST',
+    url: '/rest/getArtistInfo2',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ ...params, id: '100', count: '10' }).toString(),
+  });
+  const artistInfo2 = info2Json.json()['subsonic-response'].artistInfo2;
+  assert.equal(artistInfo2.biography, 'Test Bio');
+  assert.equal(artistInfo2.musicBrainzId, TRACK_MBID);
+  assert.deepEqual(artistInfo2.similarArtist.map((a) => [a.id, a.name, a.albumCount]), [
+    ['201', 'Sonic Peer', 3],
+    ['202', 'Related Peer', 5],
+  ]);
+
+  // XML renders repeated <similarArtist .../> elements (not wrapped).
+  const info2Xml = await app.inject(`/rest/getArtistInfo2?${new URLSearchParams({ ...params, f: 'xml', id: '100' })}`);
+  assert.match(info2Xml.body, /<biography>Test Bio<\/biography>/);
+  assert.match(info2Xml.body, new RegExp(`<musicBrainzId>${TRACK_MBID}</musicBrainzId>`));
+  assert.match(info2Xml.body, /<similarArtist id="201" name="Sonic Peer" coverArt="201" albumCount="3"\/>/);
+  assert.match(info2Xml.body, /<similarArtist id="202" name="Related Peer" coverArt="202" albumCount="5"\/>/);
+
+  // Count limit respected and works without Sonic Analysis.
+  sonicAvailable = false;
+  const info1Json = await app.inject(`/rest/getArtistInfo?${new URLSearchParams({ ...params, id: '100', count: '1' })}`);
+  const artistInfo = info1Json.json()['subsonic-response'].artistInfo;
+  assert.equal(artistInfo.similarArtist.length, 1);
+  assert.equal(artistInfo.similarArtist[0].id, '201');
+  assert.equal(artistInfo.similarArtist[0].albumCount, undefined);
+});

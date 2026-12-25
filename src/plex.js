@@ -1026,6 +1026,28 @@ export async function listRelatedTracks({ baseUrl, plexToken, id, count = 50 }) 
   return tracks;
 }
 
+export async function listRelatedArtists({ baseUrl, plexToken, id, count = 20 }) {
+  const payload = await fetchPmsJson(
+    baseUrl,
+    plexToken,
+    `/library/metadata/${encodeURIComponent(id)}/related`,
+    {
+      count: Math.max(1, Math.min(500, Number.parseInt(String(count), 10) || 20)),
+    },
+  );
+  const hubs = asArray(payload?.MediaContainer?.Hub ?? []);
+  const artists = [];
+  for (const hub of hubs) {
+    const entries = extractMetadataList(hub);
+    for (const entry of entries) {
+      if (String(entry?.type || '').toLowerCase() === 'artist') {
+        artists.push(entry);
+      }
+    }
+  }
+  return artists;
+}
+
 export async function getAlbum({ baseUrl, plexToken, albumId }) {
   const item = await getMetadata({ baseUrl, plexToken, id: albumId });
   if (!item) {
