@@ -738,7 +738,7 @@ function groupArtistsForSubsonic(artists) {
       .map((artist) => ({
         id: artist.id,
         name: artist.name,
-        sortName: firstNonEmptyText([artist.artist?.titleSort], undefined),
+        sortName: firstNonEmptyText([artist.artist?.titleSort], '') || undefined,
         mediaType: 'artist',
         albumCount: artistAlbumCountValue(artist.artist),
         coverArt: artist.id,
@@ -2258,7 +2258,7 @@ function albumAttrs(album, fallbackArtistId = null, fallbackArtistName = null) {
     duration: durationSeconds(album.duration),
     created: toIsoFromEpochSeconds(album.addedAt),
     year: album.year,
-    sortName: firstNonEmptyText([album?.titleSort], undefined),
+    sortName: firstNonEmptyText([album?.titleSort], '') || undefined,
     mediaType: 'album',
     comment: normalizePlainText(album?.summary) || undefined,
     releaseDate: parseReleaseDate(album?.originallyAvailableAt),
@@ -2354,7 +2354,7 @@ function albumId3Attrs(album, fallbackArtistId = null, fallbackArtistName = null
     played,
     created: toIsoFromEpochSeconds(album.addedAt),
     year: album.year,
-    sortName: firstNonEmptyText([album?.titleSort], undefined),
+    sortName: firstNonEmptyText([album?.titleSort], '') || undefined,
     mediaType: 'album',
     comment: normalizePlainText(album?.summary) || undefined,
     releaseDate: parseReleaseDate(album?.originallyAvailableAt),
@@ -2513,7 +2513,7 @@ function songAttrs(track, albumTitle = null, albumCoverArt = null, albumMetadata
     artistId: track.grandparentRatingKey || track.artistId || undefined,
     type: 'music',
     mediaType: 'song',
-    sortName: firstNonEmptyText([track?.titleSort], undefined),
+    sortName: firstNonEmptyText([track?.titleSort], '') || undefined,
     comment: normalizePlainText(track?.summary) || undefined,
     releaseDate: parseReleaseDate(track?.originallyAvailableAt ?? albumMetadata?.originallyAvailableAt),
     duration: durationSeconds(track.duration),
@@ -2995,7 +2995,7 @@ function buildPlainLyricsFromStructuredLyrics(entries) {
 }
 
 function playlistAttrs(playlist, owner, fallbackIso) {
-  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.composite, playlist?.art], undefined);
+  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.composite, playlist?.art], '') || undefined;
   const comment = normalizePlainText(playlist?.summary) || undefined;
   const isSmart = parseBooleanLike(playlist?.smart, false);
   return {
@@ -4440,6 +4440,11 @@ export async function buildServer(config = loadConfig()) {
     FROM plex_library_cache_artists
     WHERE cache_key = ? AND rating_key = ?
     LIMIT 1
+  `);
+  const countAlbumsByArtistRatingKeyStmt = cacheDb.prepare(`
+    SELECT COUNT(1) AS total
+    FROM plex_library_cache_albums
+    WHERE cache_key = ? AND parent_rating_key = ?
   `);
   const selectArtistRowByTitleStmt = cacheDb.prepare(`
     SELECT *
@@ -11237,16 +11242,22 @@ export async function buildServer(config = loadConfig()) {
         if (artistAlbumCountValue(item) > 0) {
           continue;
         }
-        const cachedRow = selectArtistRowByRatingKeyStmt.get(info2CacheKey, String(item?.ratingKey || ''));
-        if (cachedRow) {
-          const cachedCount = artistAlbumCountValue({
+        const key = String(item?.ratingKey || '');
+        const cachedRow = selectArtistRowByRatingKeyStmt.get(info2CacheKey, key);
+        const cachedCount = cachedRow
+          ? artistAlbumCountValue({
             albumCount: cachedRow.album_count,
             childCount: cachedRow.child_count,
             leafCount: cachedRow.leaf_count,
-          });
-          if (cachedCount > 0) {
-            item.albumCount = cachedCount;
-          }
+          })
+          : 0;
+        if (cachedCount > 0) {
+          item.albumCount = cachedCount;
+          continue;
+        }
+        const albumRowsCount = Number(countAlbumsByArtistRatingKeyStmt.get(info2CacheKey, key)?.total || 0);
+        if (albumRowsCount > 0) {
+          item.albumCount = albumRowsCount;
         }
       }
       const similarArtist = similarItems.map((item) => formatSimilarArtistEntry(item, { includeAlbumCount: true }));
@@ -11316,14 +11327,16 @@ export async function buildServer(config = loadConfig()) {
         return sendSubsonicError(reply, 70, 'Album not found');
       }
 
-      const notes = firstNonEmptyText([normalizePlainText(album?.summary)], '');
+      const notes = normalizePlainText(album?.summary);
       const musicBrainzId = extractMusicBrainzId(album);
-      return sendSubsonicOk(reply, {
-        [containerName]: {
-          notes: notes || undefined,
-          musicBrainzId: musicBrainzId || undefined,
-        },
-      });
+      const info = {};
+      if (notes) {
+        info.notes = notes;
+      }
+      if (musicBrainzId) {
+        info.musicBrainzId = musicBrainzId;
+      }
+      return sendSubsonicOk(reply, { [containerName]: info });
     } catch (error) {
       request.log.error(error, 'Failed to load album info');
       return sendSubsonicError(reply, 10, 'Failed to load album info');
