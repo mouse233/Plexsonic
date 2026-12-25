@@ -524,3 +524,173 @@ test('getArtistInfo and getArtistInfo2 return similarArtist in JSON and XML', as
   assert.equal(artistInfo.similarArtist[0].id, '201');
   assert.equal(artistInfo.similarArtist[0].albumCount, undefined);
 });
+
+test('playlists expose composite coverArt, comment, and readonly for smart playlists', async (t) => {
+  const { app, params } = await createFixture(t, (request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (url.pathname === '/playlists') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          Metadata: [
+            {
+              ratingKey: '20',
+              title: 'All Music',
+              smart: true,
+              leafCount: 10,
+              duration: 600000,
+              composite: '/playlists/20/composite/12345',
+              summary: 'All tracks in library.',
+            },
+            {
+              ratingKey: '21',
+              title: 'My Mix',
+              smart: false,
+              leafCount: 2,
+              duration: 120000,
+              thumb: '/library/metadata/1/thumb/1',
+            },
+          ],
+        },
+      }));
+      return;
+    }
+    if (url.pathname === '/playlists/20/composite/12345') {
+      response.setHeader('content-type', 'image/jpeg');
+      response.end('composite-bytes');
+      return;
+    }
+    response.writeHead(404).end();
+  });
+
+  const resp = await app.inject(`/rest/getPlaylists?${new URLSearchParams(params)}`);
+  const playlists = resp.json()['subsonic-response'].playlists.playlist;
+  assert.equal(playlists[0].coverArt, '/playlists/20/composite/12345');
+  assert.equal(playlists[0].comment, 'All tracks in library.');
+  assert.equal(playlists[0].readonly, true);
+  assert.equal(playlists[1].coverArt, '/library/metadata/1/thumb/1');
+  assert.equal(playlists[1].comment, undefined);
+  assert.equal(playlists[1].readonly, false);
+
+  const coverResp = await app.inject(`/rest/getCoverArt?${new URLSearchParams({ ...params, id: playlists[0].coverArt })}`);
+  assert.equal(coverResp.statusCode, 200);
+  assert.equal(coverResp.body, 'composite-bytes');
+});
+
+test('getRandomSongs supports genre, fromYear, and toYear filters', async (t) => {
+  const { app, params, cacheKey } = await createFixture(t, (_, response) => response.writeHead(500).end());
+  const now = Math.floor(Date.now() / 1000);
+  app.cacheDb.prepare(`INSERT INTO plex_library_cache_state
+    (cache_key, last_synced_at, last_checked_at, updated_at) VALUES (?, ?, ?, ?)`)
+    .run(cacheKey, now, Date.now(), now);
+  const insertTrack = app.cacheDb.prepare(`INSERT INTO plex_library_cache_tracks
+    (cache_key, rating_key, title, title_sort, year, originally_available_at, summary, updated_cache_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  insertTrack.run(cacheKey, '1', 'Alpha', 'alpha sort', 2020, '2020-05-12', 'Track note', now);
+  insertTrack.run(cacheKey, '2', 'Beta', 'beta sort', 2023, '2023-08-01', null, now);
+  insertTrack.run(cacheKey, '3', 'Gamma', 'gamma sort', 2025, '2025-01-15', null, now);
+  const insertGenre = app.cacheDb.prepare(`INSERT INTO plex_library_cache_track_genres
+    (cache_key, track_rating_key, genre_name) VALUES (?, ?, ?)`);
+  insertGenre.run(cacheKey, '1', 'Rock');
+  insertGenre.run(cacheKey, '2', 'rock');
+  insertGenre.run(cacheKey, '3', 'Pop');
+
+  const byGenreYear = await app.inject(`/rest/getRandomSongs?${new URLSearchParams({
+    ...params,
+    genre: 'ROCK',
+    fromYear: '2021',
+    toYear: '2024',
+  })}`);
+  const songs = byGenreYear.json()['subsonic-response'].randomSongs.song;
+  assert.deepEqual(songs.map((s) => s.id), ['2']);
+  assert.equal(songs[0].sortName, 'beta sort');
+  assert.equal(songs[0].mediaType, 'song');
+  assert.deepEqual(songs[0].releaseDate, { year: 2023, month: 8, day: 1 });
+
+  const byGenre = await app.inject(`/rest/getRandomSongs?${new URLSearchParams({ ...params, genre: 'rock' })}`);
+  assert.deepEqual(byGenre.json()['subsonic-response'].randomSongs.song.map((s) => s.id).sort(), ['1', '2']);
+});
+
+test('getAlbumInfo/2 and metadata fields (sortName, mediaType, releaseDate, comment) work in JSON and XML', async (t) => {
+  const { app, params, cacheKey } = await createFixture(t, (request, response) => {
+    const url = new URL(request.url, 'http://fixture');
+    if (url.pathname === '/library/metadata/10') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          Metadata: [makeAlbum('10', {
+            titleSort: 'Test Album Sort',
+            originallyAvailableAt: '2026-03-14',
+            summary: 'Album notes here.',
+          })],
+        },
+      }));
+      return;
+    }
+    if (url.pathname === '/library/metadata/10/children') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          totalSize: 1,
+          Metadata: [makeTrack('1', {
+            titleSort: 'Track 1 Sort',
+            originallyAvailableAt: '2026-03-14',
+            summary: 'Track notes.',
+          })],
+        },
+      }));
+      return;
+    }
+    if (url.pathname === '/library/metadata/100') {
+      response.end(JSON.stringify({ MediaContainer: { Metadata: [makeArtist('100')] } }));
+      return;
+    }
+    if (url.pathname === '/library/metadata/100/nearest') {
+      response.writeHead(404).end();
+      return;
+    }
+    if (url.pathname === '/library/metadata/100/related') {
+      response.end(JSON.stringify({
+        MediaContainer: {
+          Hub: [{ title: 'Similar Artists', Metadata: [makeArtist('201', { title: 'Cached Peer' })] }],
+        },
+      }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+
+  // Seed cached artist 201 to verify albumCount enrichment in getArtistInfo2.
+  app.cacheDb.prepare(`INSERT INTO plex_library_cache_artists
+    (cache_key, rating_key, title, album_count, updated_cache_at) VALUES (?, '201', 'Cached Peer', 7, ?)`)
+    .run(cacheKey, Math.floor(Date.now() / 1000));
+
+  const info2Json = await app.inject({
+    method: 'POST',
+    url: '/rest/getAlbumInfo2',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams({ ...params, id: '10' }).toString(),
+  });
+  assert.deepEqual(info2Json.json()['subsonic-response'].albumInfo2, {
+    notes: 'Album notes here.',
+    musicBrainzId: ALBUM_MBID,
+  });
+
+  const info1Xml = await app.inject(`/rest/getAlbumInfo?${new URLSearchParams({ ...params, f: 'xml', id: '10' })}`);
+  assert.match(info1Xml.body, /<notes>Album notes here\.<\/notes>/);
+  assert.match(info1Xml.body, new RegExp(`<musicBrainzId>${ALBUM_MBID}</musicBrainzId>`));
+
+  const albumResp = await app.inject(`/rest/getAlbum?${new URLSearchParams({ ...params, id: '10' })}`);
+  const album = albumResp.json()['subsonic-response'].album;
+  assert.equal(album.sortName, 'Test Album Sort');
+  assert.equal(album.mediaType, 'album');
+  assert.equal(album.comment, 'Album notes here.');
+  assert.deepEqual(album.releaseDate, { year: 2026, month: 3, day: 14 });
+  assert.equal(album.song[0].sortName, 'Track 1 Sort');
+  assert.equal(album.song[0].mediaType, 'song');
+  assert.equal(album.song[0].comment, 'Track notes.');
+  assert.deepEqual(album.song[0].releaseDate, { year: 2026, month: 3, day: 14 });
+
+  const albumXml = await app.inject(`/rest/getAlbum?${new URLSearchParams({ ...params, f: 'xml', id: '10' })}`);
+  assert.match(albumXml.body, /<releaseDate year="2026" month="3" day="14"\/>/);
+
+  const artistInfo2 = await app.inject(`/rest/getArtistInfo2?${new URLSearchParams({ ...params, id: '100' })}`);
+  assert.equal(artistInfo2.json()['subsonic-response'].artistInfo2.similarArtist[0].albumCount, 7);
+});

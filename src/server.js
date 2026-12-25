@@ -738,6 +738,8 @@ function groupArtistsForSubsonic(artists) {
       .map((artist) => ({
         id: artist.id,
         name: artist.name,
+        sortName: firstNonEmptyText([artist.artist?.titleSort], undefined),
+        mediaType: 'artist',
         albumCount: artistAlbumCountValue(artist.artist),
         coverArt: artist.id,
         roles: ['artist'],
@@ -2131,6 +2133,35 @@ function extractMusicBrainzArtistId(item) {
   return extractMusicBrainzId(item, 'artist');
 }
 
+function parseReleaseDate(rawValue) {
+  const raw = String(rawValue || '').trim();
+  if (!raw) {
+    return undefined;
+  }
+  const match = raw.match(/^(\d{4})(?:-(\d{1,2})(?:-(\d{1,2}))?)?/);
+  if (!match) {
+    return undefined;
+  }
+  const year = Number.parseInt(match[1], 10);
+  if (!Number.isInteger(year) || year <= 0) {
+    return undefined;
+  }
+  const date = { year };
+  if (match[2] !== undefined) {
+    const month = Number.parseInt(match[2], 10);
+    if (month >= 1 && month <= 12) {
+      date.month = month;
+      if (match[3] !== undefined) {
+        const day = Number.parseInt(match[3], 10);
+        if (day >= 1 && day <= 31) {
+          date.day = day;
+        }
+      }
+    }
+  }
+  return date;
+}
+
 function artistBioFromPlex(item) {
   return firstNonEmptyText(
     [
@@ -2227,6 +2258,10 @@ function albumAttrs(album, fallbackArtistId = null, fallbackArtistName = null) {
     duration: durationSeconds(album.duration),
     created: toIsoFromEpochSeconds(album.addedAt),
     year: album.year,
+    sortName: firstNonEmptyText([album?.titleSort], undefined),
+    mediaType: 'album',
+    comment: normalizePlainText(album?.summary) || undefined,
+    releaseDate: parseReleaseDate(album?.originallyAvailableAt),
     genre,
     genres,
     musicBrainzId: extractMusicBrainzId(album) || undefined,
@@ -2319,6 +2354,10 @@ function albumId3Attrs(album, fallbackArtistId = null, fallbackArtistName = null
     played,
     created: toIsoFromEpochSeconds(album.addedAt),
     year: album.year,
+    sortName: firstNonEmptyText([album?.titleSort], undefined),
+    mediaType: 'album',
+    comment: normalizePlainText(album?.summary) || undefined,
+    releaseDate: parseReleaseDate(album?.originallyAvailableAt),
     genre,
     genres,
     musicBrainzId: extractMusicBrainzId(album) || undefined,
@@ -2473,6 +2512,10 @@ function songAttrs(track, albumTitle = null, albumCoverArt = null, albumMetadata
     displayComposer,
     artistId: track.grandparentRatingKey || track.artistId || undefined,
     type: 'music',
+    mediaType: 'song',
+    sortName: firstNonEmptyText([track?.titleSort], undefined),
+    comment: normalizePlainText(track?.summary) || undefined,
+    releaseDate: parseReleaseDate(track?.originallyAvailableAt ?? albumMetadata?.originallyAvailableAt),
     duration: durationSeconds(track.duration),
     track: trackNumber,
     discNumber,
@@ -2952,13 +2995,16 @@ function buildPlainLyricsFromStructuredLyrics(entries) {
 }
 
 function playlistAttrs(playlist, owner, fallbackIso) {
-  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.art], undefined);
+  const coverArt = firstNonEmptyText([playlist?.thumb, playlist?.composite, playlist?.art], undefined);
+  const comment = normalizePlainText(playlist?.summary) || undefined;
+  const isSmart = parseBooleanLike(playlist?.smart, false);
   return {
     id: playlist.ratingKey,
     name: playlist.title || `Playlist ${playlist.ratingKey}`,
+    comment,
     owner,
     public: false,
-    readonly: false,
+    readonly: isSmart,
     songCount: playlist.leafCount || 0,
     duration: durationSeconds(playlist.duration),
     coverArt,
@@ -4935,6 +4981,8 @@ export async function buildServer(config = loadConfig()) {
       leaf_count,
       duration,
       year,
+      originally_available_at,
+      summary,
       musicbrainz_id,
       type,
       updated_cache_at
@@ -4962,6 +5010,8 @@ export async function buildServer(config = loadConfig()) {
       @leaf_count,
       @duration,
       @year,
+      @originally_available_at,
+      @summary,
       @musicbrainz_id,
       @type,
       @updated_cache_at
@@ -5023,6 +5073,8 @@ export async function buildServer(config = loadConfig()) {
       audio_album_peak,
       audio_stream_language,
       musicbrainz_id,
+      originally_available_at,
+      summary,
       composer,
       country,
       style,
@@ -5076,6 +5128,8 @@ export async function buildServer(config = loadConfig()) {
       @audio_album_peak,
       @audio_stream_language,
       @musicbrainz_id,
+      @originally_available_at,
+      @summary,
       @composer,
       @country,
       @style,
@@ -5446,6 +5500,8 @@ export async function buildServer(config = loadConfig()) {
         leaf_count: parseNonNegativeInt(album?.leafCount, null),
         duration: parseNonNegativeInt(album?.duration, null),
         year: parsePositiveInt(album?.year, null),
+        originally_available_at: firstNonEmptyText([album?.originallyAvailableAt], null),
+        summary: normalizePlainText(album?.summary) || null,
         musicbrainz_id: extractMusicBrainzId(album) || null,
         type: firstNonEmptyText([album?.type], 'album'),
         updated_cache_at: nowSeconds,
@@ -5551,6 +5607,8 @@ export async function buildServer(config = loadConfig()) {
           null,
         ),
         musicbrainz_id: extractMusicBrainzId(track) || null,
+        originally_available_at: firstNonEmptyText([track?.originallyAvailableAt], null),
+        summary: normalizePlainText(track?.summary) || null,
         composer,
         country,
         style,
@@ -5632,6 +5690,8 @@ export async function buildServer(config = loadConfig()) {
       key: firstNonEmptyText([row?.key_path], undefined),
       guid: firstNonEmptyText([row?.guid], undefined),
       musicBrainzId: firstNonEmptyText([row?.musicbrainz_id], undefined),
+      originallyAvailableAt: firstNonEmptyText([row?.originally_available_at], undefined),
+      summary: firstNonEmptyText([row?.summary], undefined),
       sourceUri: firstNonEmptyText([row?.source_uri], undefined),
       sourceURI: firstNonEmptyText([row?.source_uri], undefined),
       addedAt: parseNonNegativeInt(row?.added_at, undefined),
@@ -5659,6 +5719,8 @@ export async function buildServer(config = loadConfig()) {
       key: firstNonEmptyText([row?.key_path], undefined),
       guid: firstNonEmptyText([row?.guid], undefined),
       musicBrainzId: firstNonEmptyText([row?.musicbrainz_id], undefined),
+      originallyAvailableAt: firstNonEmptyText([row?.originally_available_at], undefined),
+      summary: firstNonEmptyText([row?.summary], undefined),
       sourceUri: firstNonEmptyText([row?.source_uri], undefined),
       sourceURI: firstNonEmptyText([row?.source_uri], undefined),
       addedAt: parseNonNegativeInt(row?.added_at, undefined),
@@ -5671,6 +5733,8 @@ export async function buildServer(config = loadConfig()) {
       leafCount: parseNonNegativeInt(row?.leaf_count, undefined),
       duration: parseNonNegativeInt(row?.duration, undefined),
       year: parsePositiveInt(row?.year, undefined),
+      originallyAvailableAt: firstNonEmptyText([row?.originally_available_at], undefined),
+      summary: firstNonEmptyText([row?.summary], undefined),
       musicBrainzId: firstNonEmptyText([row?.musicbrainz_id], undefined),
       Genre: genres.map((tag) => ({ tag })),
       genre: genres.length > 0 ? genres.join('; ') : undefined,
@@ -5731,6 +5795,8 @@ export async function buildServer(config = loadConfig()) {
       key: firstNonEmptyText([row?.key_path], undefined),
       guid: firstNonEmptyText([row?.guid], undefined),
       musicBrainzId: firstNonEmptyText([row?.musicbrainz_id], undefined),
+      originallyAvailableAt: firstNonEmptyText([row?.originally_available_at], undefined),
+      summary: firstNonEmptyText([row?.summary], undefined),
       sourceUri: firstNonEmptyText([row?.source_uri], undefined),
       sourceURI: firstNonEmptyText([row?.source_uri], undefined),
       thumb: firstNonEmptyText([row?.thumb], undefined),
@@ -8870,6 +8936,11 @@ export async function buildServer(config = loadConfig()) {
     }
 
     const size = Math.min(parsePositiveInt(getRequestParam(request, 'size'), 50), 500);
+    const genre = String(getRequestParam(request, 'genre') || '').trim();
+    const rawFromYear = String(getRequestParam(request, 'fromYear') || '').trim();
+    const rawToYear = String(getRequestParam(request, 'toYear') || '').trim();
+    const fromYear = rawFromYear ? Number.parseInt(rawFromYear, 10) : NaN;
+    const toYear = rawToYear ? Number.parseInt(rawToYear, 10) : NaN;
 
     const context = repo.getAccountPlexContext(account.id);
     const plexState = requiredPlexStateForSubsonic(reply, context, tokenCipher);
@@ -8881,8 +8952,27 @@ export async function buildServer(config = loadConfig()) {
       const cacheKey = await ensureSearchBrowseCollectionReady({
         accountId: account.id, plexState, request, collection: 'tracks',
       });
-      const randomTracks = selectRandomTrackRowsStmt.all(cacheKey, size)
-        .map((row) => trackFromCacheRowWithRelations(cacheKey, row));
+      const conditions = ['t.cache_key = ?'];
+      const sqlParams = [cacheKey];
+      if (genre) {
+        conditions.push(
+          'EXISTS (SELECT 1 FROM plex_library_cache_track_genres g WHERE g.cache_key = t.cache_key AND g.track_rating_key = t.rating_key AND lower(g.genre_name) = lower(?))',
+        );
+        sqlParams.push(genre);
+      }
+      if (Number.isInteger(fromYear) && fromYear > 0) {
+        conditions.push('t.year >= ?');
+        sqlParams.push(fromYear);
+      }
+      if (Number.isInteger(toYear) && toYear > 0) {
+        conditions.push('t.year <= ?');
+        sqlParams.push(toYear);
+      }
+      sqlParams.push(size);
+      const rows = (genre || (Number.isInteger(fromYear) && fromYear > 0) || (Number.isInteger(toYear) && toYear > 0))
+        ? cacheDb.prepare(`SELECT t.* FROM plex_library_cache_tracks t WHERE ${conditions.join(' AND ')} ORDER BY random() LIMIT ?`).all(...sqlParams)
+        : selectRandomTrackRowsStmt.all(cacheKey, size);
+      const randomTracks = rows.map((row) => trackFromCacheRowWithRelations(cacheKey, row));
       const songs = randomTracks.map((track) => songJson(track));
       return sendSubsonicOk(reply, { randomSongs: songs });
     } catch (error) {
@@ -11142,6 +11232,23 @@ export async function buildServer(config = loadConfig()) {
         count,
       });
       applyCachedRatingOverridesForAccount({ accountId: account.id, plexState, items: similarItems });
+      const info2CacheKey = searchBrowseCacheKey(account.id, plexState);
+      for (const item of similarItems) {
+        if (artistAlbumCountValue(item) > 0) {
+          continue;
+        }
+        const cachedRow = selectArtistRowByRatingKeyStmt.get(info2CacheKey, String(item?.ratingKey || ''));
+        if (cachedRow) {
+          const cachedCount = artistAlbumCountValue({
+            albumCount: cachedRow.album_count,
+            childCount: cachedRow.child_count,
+            leafCount: cachedRow.leaf_count,
+          });
+          if (cachedCount > 0) {
+            item.albumCount = cachedCount;
+          }
+        }
+      }
       const similarArtist = similarItems.map((item) => formatSimilarArtistEntry(item, { includeAlbumCount: true }));
 
       const biography = artistBioFromPlex(artist);
@@ -11158,6 +11265,73 @@ export async function buildServer(config = loadConfig()) {
       return sendSubsonicError(reply, 10, 'Failed to load artist info');
     }
   });
+
+  async function handleAlbumInfoRequest(request, reply, containerName) {
+    const account = await authenticateSubsonicRequest(request, reply, repo, tokenCipher);
+    if (!account) {
+      return;
+    }
+
+    const rawAlbumId = String(getRequestParam(request, 'id') || '').trim();
+    if (!rawAlbumId) {
+      return sendSubsonicError(reply, 70, 'Missing album id');
+    }
+
+    const context = repo.getAccountPlexContext(account.id);
+    const plexState = requiredPlexStateForSubsonic(reply, context, tokenCipher);
+    if (!plexState) {
+      return;
+    }
+
+    try {
+      const albumId = await resolveCachedLibraryRatingKey({
+        accountId: account.id,
+        plexState,
+        request,
+        collection: 'albums',
+        id: rawAlbumId,
+      }) || rawAlbumId;
+
+      let album = null;
+      try {
+        album = await getAlbum({
+          baseUrl: plexState.baseUrl,
+          plexToken: plexState.plexToken,
+          albumId,
+        });
+      } catch (error) {
+        if (!isPlexNotFoundError(error)) {
+          throw error;
+        }
+      }
+
+      if (!album) {
+        const cachedRow = selectAlbumRowByRatingKeyStmt.get(searchBrowseCacheKey(account.id, plexState), albumId);
+        if (cachedRow) {
+          album = albumFromCacheRow(cachedRow);
+        }
+      }
+
+      if (!album) {
+        return sendSubsonicError(reply, 70, 'Album not found');
+      }
+
+      const notes = firstNonEmptyText([normalizePlainText(album?.summary)], '');
+      const musicBrainzId = extractMusicBrainzId(album);
+      return sendSubsonicOk(reply, {
+        [containerName]: {
+          notes: notes || undefined,
+          musicBrainzId: musicBrainzId || undefined,
+        },
+      });
+    } catch (error) {
+      request.log.error(error, 'Failed to load album info');
+      return sendSubsonicError(reply, 10, 'Failed to load album info');
+    }
+  }
+
+  app.get('/rest/getAlbumInfo.view', async (request, reply) => handleAlbumInfoRequest(request, reply, 'albumInfo'));
+  app.get('/rest/getAlbumInfo2.view', async (request, reply) => handleAlbumInfoRequest(request, reply, 'albumInfo2'));
 
   app.get('/rest/getAlbum.view', async (request, reply) => {
     const account = await authenticateSubsonicRequest(request, reply, repo, tokenCipher);
@@ -11619,7 +11793,7 @@ export async function buildServer(config = loadConfig()) {
           id: resolvedId || id,
         });
 
-        thumbPath = metadata?.thumb || metadata?.art || metadata?.parentThumb || metadata?.grandparentThumb || null;
+        thumbPath = metadata?.thumb || metadata?.composite || metadata?.art || metadata?.parentThumb || metadata?.grandparentThumb || null;
       }
 
       if (!thumbPath) {
